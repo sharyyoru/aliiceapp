@@ -7,6 +7,26 @@ const supabase = createClient(
   process.env.SUPABASE_SERVICE_ROLE_KEY || "placeholder-key"
 );
 
+function stripMeetFields<T extends Record<string, unknown>>(row: T): Omit<
+  T,
+  "meet_url" | "meet_space_name" | "meet_link" | "google_event_id" | "google_event_owner"
+> {
+  const {
+    meet_url: _meetUrl,
+    meet_space_name: _meetSpaceName,
+    meet_link: _meetLink,
+    google_event_id: _eventId,
+    google_event_owner: _owner,
+    ...publicData
+  } = row;
+  void _meetUrl;
+  void _meetSpaceName;
+  void _meetLink;
+  void _eventId;
+  void _owner;
+  return publicData;
+}
+
 export async function PATCH(
   request: NextRequest,
   { params }: { params: Promise<{ id: string }> }
@@ -54,7 +74,8 @@ export async function PATCH(
       await syncAppointmentMeet(id);
     }
     
-    return NextResponse.json(data);
+    // Video-call links are only served through the authenticated Google Meet endpoint.
+    return NextResponse.json(stripMeetFields(data));
   } catch (err) {
     console.error("Error in PATCH /api/appointments/[id]:", err);
     return NextResponse.json(
@@ -97,16 +118,7 @@ export async function GET(
     }
     
     // Video-call links are only served through the authenticated Google Meet endpoint.
-    const {
-      meet_url: _meetUrl,
-      meet_space_name: _meetSpaceName,
-      meet_link: _meetLink,
-      google_event_id: _eventId,
-      google_event_owner: _owner,
-      ...publicData
-    } = data;
-    void _meetUrl; void _meetSpaceName; void _meetLink; void _eventId; void _owner;
-    return NextResponse.json(publicData);
+    return NextResponse.json(stripMeetFields(data));
   } catch (err) {
     console.error("Error in GET /api/appointments/[id]:", err);
     return NextResponse.json(
