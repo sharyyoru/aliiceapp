@@ -237,16 +237,26 @@ export async function POST(request: Request) {
     let patientId: string | null = null;
     let resolvedMeetUrl: string | null = meetUrl || null;
     if (appointmentId) {
-      const { data: appointment } = await supabase
+      const { data: appointment, error: apptErr } = await supabase
         .from("appointments")
         .select("patient_id, meet_url, meet_link")
         .eq("id", appointmentId)
         .single();
-      
-      if (appointment) {
+
+      if (!apptErr && appointment) {
         patientId = appointment.patient_id;
         if (!resolvedMeetUrl) {
           resolvedMeetUrl = appointment.meet_url || appointment.meet_link || null;
+        }
+      } else if (apptErr) {
+        const { data: legacyAppt } = await supabase
+          .from("appointments")
+          .select("patient_id, meet_link")
+          .eq("id", appointmentId)
+          .single();
+        if (legacyAppt) {
+          patientId = legacyAppt.patient_id;
+          if (!resolvedMeetUrl) resolvedMeetUrl = legacyAppt.meet_link || null;
         }
       }
     }
