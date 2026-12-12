@@ -198,6 +198,19 @@ function generatePatientConfirmationEmail(
   return brandedEmail(body);
 }
 
+function sanitizeMeetUrl(url?: string | null): string | null {
+  if (!url || typeof url !== "string") return null;
+  try {
+    const parsed = new URL(url.trim());
+    if (parsed.protocol !== "https:" || parsed.hostname !== "meet.google.com") {
+      return null;
+    }
+    return parsed.toString();
+  } catch {
+    return null;
+  }
+}
+
 export async function POST(request: Request) {
   try {
     const body = (await request.json()) as SendConfirmationPayload;
@@ -235,7 +248,7 @@ export async function POST(request: Request) {
     
     // Get patient ID and Meet URL from appointment if we have it
     let patientId: string | null = null;
-    let resolvedMeetUrl: string | null = meetUrl || null;
+    let resolvedMeetUrl: string | null = sanitizeMeetUrl(meetUrl);
     if (appointmentId) {
       const { data: appointment, error: apptErr } = await supabase
         .from("appointments")
@@ -245,9 +258,8 @@ export async function POST(request: Request) {
 
       if (!apptErr && appointment) {
         patientId = appointment.patient_id;
-        if (!resolvedMeetUrl) {
-          resolvedMeetUrl = appointment.meet_url || appointment.meet_link || null;
-        }
+        resolvedMeetUrl =
+          sanitizeMeetUrl(appointment.meet_url || appointment.meet_link) ?? resolvedMeetUrl;
       } else if (apptErr) {
         const { data: legacyAppt } = await supabase
           .from("appointments")
@@ -256,7 +268,7 @@ export async function POST(request: Request) {
           .single();
         if (legacyAppt) {
           patientId = legacyAppt.patient_id;
-          if (!resolvedMeetUrl) resolvedMeetUrl = legacyAppt.meet_link || null;
+          resolvedMeetUrl = sanitizeMeetUrl(legacyAppt.meet_link) ?? resolvedMeetUrl;
         }
       }
     }
