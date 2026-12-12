@@ -510,7 +510,13 @@ export async function ensureAppointmentMeet(
     if (error || !data) return null;
 
     const appt = data as unknown as AppointmentForMeet;
-    const result = await upsertAppointmentMeet(ownerKey, appt);
+    const clinicOrgId =
+      appt.organization_id ||
+      appt.patient?.organization_id ||
+      appt.provider?.organization_id ||
+      null;
+    const resolvedOwnerKey = ownerKey || (clinicOrgId ? `org:${clinicOrgId}` : null);
+    const result = await upsertAppointmentMeet(resolvedOwnerKey, appt);
     return { meetUrl: result.meetUrl, meetSpaceName: result.meetSpaceName };
   } catch (err) {
     console.warn("[google-meet] auto-create space skipped for appointment", appointmentId, err);
