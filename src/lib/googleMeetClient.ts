@@ -7,6 +7,8 @@ export type GoogleMeetStatus = {
   connected: boolean;
   hasMeetScope?: boolean;
   needsReconnect?: boolean;
+  canDisconnect?: boolean;
+  usingFallback?: boolean;
   googleEmail?: string | null;
   scope?: "organization" | "user";
   error?: string;

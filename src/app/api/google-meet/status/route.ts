@@ -18,11 +18,14 @@ export async function GET(request: Request) {
   const ownerKey = await resolveOwnerKey(userId, orgId);
   try {
     const conn = await getEffectiveMeetConnection(ownerKey);
+    const isDirectConnection = !!conn?.connected && conn.ownerKey === ownerKey;
     return NextResponse.json({
       configured: true,
       connected: !!conn?.connected && !!conn?.hasScope,
       hasMeetScope: !!conn?.hasScope,
       needsReconnect: !!conn?.connected && !conn?.hasScope,
+      canDisconnect: isDirectConnection,
+      usingFallback: !!conn?.connected && !isDirectConnection,
       googleEmail: conn?.googleEmail ?? null,
       scope: ownerKey.startsWith("org:") ? "organization" : "user",
     });

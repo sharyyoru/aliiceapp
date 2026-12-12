@@ -102,7 +102,11 @@ export default function GoogleMeetSettingsTab() {
                 <CheckCircle2 className="h-5 w-5 text-emerald-500" />
                 <span>
                   Connected as <strong>{status.googleEmail}</strong>
-                  {status.scope === "organization" ? " for your clinic" : ""}
+                  {status.usingFallback
+                    ? " (shared account)"
+                    : status.scope === "organization"
+                      ? " for your clinic"
+                      : ""}
                 </span>
               </div>
               <div className="flex gap-2">
@@ -112,16 +116,18 @@ export default function GoogleMeetSettingsTab() {
                   onClick={() => void handleConnect()}
                   className="rounded-lg border border-slate-200 px-3 py-1.5 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
                 >
-                  Change account
+                  {status.usingFallback ? "Connect clinic account" : "Change account"}
                 </button>
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => void handleDisconnect()}
-                  className="rounded-lg border border-red-200 px-3 py-1.5 text-sm font-medium text-red-600 hover:bg-red-50 disabled:opacity-50"
-                >
-                  Disconnect
-                </button>
+                {status.canDisconnect !== false ? (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void handleDisconnect()}
+                    className="rounded-lg border border-red-200 px-3 py-1.5 text-sm font-medium text-red-600 hover:bg-red-50 disabled:opacity-50"
+                  >
+                    Disconnect
+                  </button>
+                ) : null}
               </div>
             </div>
           ) : status.needsReconnect ? (
