@@ -3,6 +3,7 @@ import { createClient } from "@supabase/supabase-js";
 import { parseSwissDateTimeLocal } from "@/lib/swissTimezone";
 import { brandedEmail, infoRow, infoTable } from "@/utils/emailTemplate";
 import { sendSystemEmailUnified, isEmailConfigured } from "@/lib/email";
+import { ensureAppointmentMeet } from "@/lib/googleMeet";
 
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || "https://placeholder.supabase.co";
 const supabaseServiceKey = process.env.SUPABASE_SERVICE_ROLE_KEY || "placeholder-key";
@@ -58,23 +59,44 @@ function formatAppointmentDate(date: Date): string {
   });
 }
 
+function meetJoinButtonHtml(meetUrl: string | null): string {
+  if (!meetUrl) return "";
+  return `
+    <table cellpadding="0" cellspacing="0" border="0" style="width: 100%; margin: 16px 0 20px 0;">
+      <tr>
+        <td>
+          <a href="${meetUrl}" style="display: block; background-color: #0284c7; color: #ffffff; text-decoration: none; padding: 12px 24px; border-radius: 8px; text-align: center; font-size: 14px; font-weight: 600;">Join Google Meet</a>
+        </td>
+      </tr>
+    </table>
+  `;
+}
+
 function generatePatientEmailHtml(
   patientName: string,
   appointmentDate: Date,
   location: string | null,
-  notes: string | null
+  notes: string | null,
+  meetUrl: string | null = null
 ): string {
   const formattedDate = formatAppointmentDate(appointmentDate);
 
   const rows =
     infoRow("Date &amp; Time", formattedDate) +
     (location ? infoRow("Location", location) : "") +
+    (meetUrl
+      ? infoRow(
+          "Video Call",
+          `<a href="${meetUrl}" style="color: #0ea5e9; text-decoration: underline;">${meetUrl}</a>`
+        )
+      : "") +
     (notes ? infoRow("Notes", notes) : "");
 
   const body = `
     <p style="margin: 0 0 20px 0; font-size: 15px; color: #1a1a18;">Dear ${patientName},</p>
     <p style="margin: 0 0 8px 0; color: #4a4742;">Your appointment has been confirmed. Please find the details below.</p>
     ${infoTable(rows)}
+    ${meetJoinButtonHtml(meetUrl)}
     <p style="margin: 0; color: #4a4742;">Should you need to reschedule or cancel, please contact us as soon as possible.</p>
   `;
 
@@ -87,7 +109,8 @@ function generateUserEmailHtml(
   patientEmail: string,
   appointmentDate: Date,
   location: string | null,
-  notes: string | null
+  notes: string | null,
+  meetUrl: string | null = null
 ): string {
   const formattedDate = formatAppointmentDate(appointmentDate);
 
@@ -96,12 +119,19 @@ function generateUserEmailHtml(
     infoRow("Email", patientEmail) +
     infoRow("Date &amp; Time", formattedDate) +
     (location ? infoRow("Location", location) : "") +
+    (meetUrl
+      ? infoRow(
+          "Video Call",
+          `<a href="${meetUrl}" style="color: #0ea5e9; text-decoration: underline;">${meetUrl}</a>`
+        )
+      : "") +
     (notes ? infoRow("Notes", notes) : "");
 
   const body = `
     <p style="margin: 0 0 20px 0; font-size: 15px; color: #1a1a18;">Dear ${userName},</p>
     <p style="margin: 0 0 8px 0; color: #4a4742;">A new appointment has been scheduled with one of your patients.</p>
     ${infoTable(rows)}
+    ${meetJoinButtonHtml(meetUrl)}
     <p style="margin: 0; color: #4a4742;">This appointment has been added to the patient's record in the system.</p>
   `;
 
@@ -113,19 +143,27 @@ function generateReminderEmailHtml(
   isPatient: boolean,
   patientName: string,
   appointmentDate: Date,
-  location: string | null
+  location: string | null,
+  meetUrl: string | null = null
 ): string {
   const formattedDate = formatAppointmentDate(appointmentDate);
 
   if (isPatient) {
     const rows =
       infoRow("Date &amp; Time", formattedDate) +
-      (location ? infoRow("Location", location) : "");
+      (location ? infoRow("Location", location) : "") +
+      (meetUrl
+        ? infoRow(
+            "Video Call",
+            `<a href="${meetUrl}" style="color: #0ea5e9; text-decoration: underline;">${meetUrl}</a>`
+          )
+        : "");
 
     const body = `
       <p style="margin: 0 0 20px 0; font-size: 15px; color: #1a1a18;">Dear ${recipientName},</p>
       <p style="margin: 0 0 8px 0; color: #4a4742;">This is a reminder of your appointment scheduled for tomorrow.</p>
       ${infoTable(rows)}
+      ${meetJoinButtonHtml(meetUrl)}
       <p style="margin: 0; color: #4a4742;">Should you need to reschedule, please contact us in advance.</p>
     `;
 
@@ -135,12 +173,19 @@ function generateReminderEmailHtml(
   const rows =
     infoRow("Patient", patientName) +
     infoRow("Date &amp; Time", formattedDate) +
-    (location ? infoRow("Location", location) : "");
+    (location ? infoRow("Location", location) : "") +
+    (meetUrl
+      ? infoRow(
+          "Video Call",
+          `<a href="${meetUrl}" style="color: #0ea5e9; text-decoration: underline;">${meetUrl}</a>`
+        )
+      : "");
 
   const body = `
     <p style="margin: 0 0 20px 0; font-size: 15px; color: #1a1a18;">Dear ${recipientName},</p>
     <p style="margin: 0 0 8px 0; color: #4a4742;">This is a reminder of your appointment scheduled for tomorrow with a patient.</p>
     ${infoTable(rows)}
+    ${meetJoinButtonHtml(meetUrl)}
   `;
 
   return brandedEmail(body);
@@ -275,6 +320,10 @@ export async function POST(request: Request) {
 
     const appointmentId = appointment.id;
 
+    // Create an OPEN Google Meet space for this appointment (best-effort)
+    const meetSpace = await ensureAppointmentMeet(appointmentId);
+    const meetUrl = meetSpace?.meetUrl ?? null;
+
     // Send confirmation emails in parallel (non-blocking for faster response)
     const confirmationEmailPromises: Promise<void>[] = [];
 
@@ -286,7 +335,8 @@ export async function POST(request: Request) {
             patientName,
             appointmentDateObj,
             location || null,
-            notes || null
+            notes || null,
+            meetUrl
           );
           await sendEmail(
             patientEmail,
@@ -310,7 +360,8 @@ export async function POST(request: Request) {
             patientEmail || "Not provided",
             appointmentDateObj,
             location || null,
-            notes || null
+            notes || null,
+            meetUrl
           );
           await sendEmail(
             assignedUserEmail,
@@ -348,7 +399,8 @@ export async function POST(request: Request) {
                   true,
                   patientName,
                   appointmentDateObj,
-                  location || null
+                  location || null,
+                  meetUrl
                 );
 
                 // Always store in scheduled_emails table for cron job backup
@@ -396,7 +448,8 @@ export async function POST(request: Request) {
                   false,
                   patientName,
                   appointmentDateObj,
-                  location || null
+                  location || null,
+                  meetUrl
                 );
 
                 // Always store in scheduled_emails table for cron job backup
@@ -449,6 +502,8 @@ export async function POST(request: Request) {
     return NextResponse.json({
       ok: true,
       appointmentId,
+      meetUrl,
+      meetSpaceName: meetSpace?.meetSpaceName ?? null,
       message: "Appointment created successfully",
       emailsSent: {
         patient: sendPatientEmail && !!patientEmail,

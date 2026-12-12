@@ -2,6 +2,7 @@ import crypto from "crypto";
 import { NextResponse } from "next/server";
 import {
   createMeetState,
+  DEFAULT_MEET_ACCOUNT_EMAIL,
   getMeetAuthUrl,
   getRequestUserId,
   isGoogleMeetConfigured,
@@ -34,7 +35,8 @@ export async function POST(request: Request) {
   const ownerKey = await resolveOwnerKey(userId, body.organizationId);
   const nonce = crypto.randomUUID();
   const state = createMeetState(ownerKey, userId, returnTo, nonce);
-  const response = NextResponse.json({ url: getMeetAuthUrl(state, body.loginHint) });
+  const loginHint = body.loginHint || DEFAULT_MEET_ACCOUNT_EMAIL;
+  const response = NextResponse.json({ url: getMeetAuthUrl(state, loginHint) });
   response.cookies.set(MEET_NONCE_COOKIE, nonce, {
     httpOnly: true,
     secure: process.env.NODE_ENV === "production",

@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import {
-  getMeetConnection,
+  getEffectiveMeetConnection,
   getRequestUserId,
   isGoogleMeetConfigured,
   resolveOwnerKey,
@@ -11,22 +11,29 @@ export async function GET(request: Request) {
   if (!userId) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
 
   if (!isGoogleMeetConfigured()) {
-    return NextResponse.json({ configured: false, connected: false });
+    return NextResponse.json({ configured: false, connected: false, hasMeetScope: false });
   }
 
   const orgId = new URL(request.url).searchParams.get("organizationId");
   const ownerKey = await resolveOwnerKey(userId, orgId);
   try {
-    const conn = await getMeetConnection(ownerKey);
+    const conn = await getEffectiveMeetConnection(ownerKey);
     return NextResponse.json({
       configured: true,
-      connected: !!conn?.refresh_token,
-      googleEmail: conn?.google_email ?? null,
+      connected: !!conn?.connected && !!conn?.hasScope,
+      hasMeetScope: !!conn?.hasScope,
+      needsReconnect: !!conn?.connected && !conn?.hasScope,
+      googleEmail: conn?.googleEmail ?? null,
       scope: ownerKey.startsWith("org:") ? "organization" : "user",
     });
   } catch (err) {
     return NextResponse.json(
-      { configured: true, connected: false, error: err instanceof Error ? err.message : "Failed to load connection" },
+      {
+        configured: true,
+        connected: false,
+        hasMeetScope: false,
+        error: err instanceof Error ? err.message : "Failed to load connection",
+      },
       { status: 500 }
     );
   }

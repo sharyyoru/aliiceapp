@@ -710,6 +710,7 @@ function calculateOverlapPositions(
 
 async function sendAppointmentConfirmationEmail(
   appointment: CalendarAppointment,
+  meetUrl?: string | null,
 ): Promise<void> {
   const patientEmail = appointment.patient?.email ?? null;
   if (!patientEmail) return;
@@ -748,6 +749,7 @@ async function sendAppointmentConfirmationEmail(
           service: serviceLabel || "Consultation",
           location,
           language: appointment.patient?.language_preference || "fr",
+          ...(meetUrl ? { meetUrl } : {}),
         }),
       });
     } catch (error) {
@@ -821,7 +823,7 @@ export default function CalendarPage() {
   const [selectedDate, setSelectedDate] = useState<Date | null>(() => initialDate);
   const [appointments, setAppointments] = useState<CalendarAppointment[]>([]);
   const [meetLinks, setMeetLinks] = useState<Record<string, string>>({});
-  const [createAddMeet, setCreateAddMeet] = useState(false);
+  const [createAddMeet, setCreateAddMeet] = useState(true);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [patientSearch, setPatientSearch] = useState("");
@@ -913,7 +915,7 @@ export default function CalendarPage() {
 
   async function attachMeetToNewAppointments(
     created: { id: string; start_time: string }[],
-  ): Promise<string | null> {
+  ): Promise<{ errorMessage: string | null; links: Record<string, string> }> {
     // Rows booked for the same slot (multi-doctor bookings) share one Meet room.
     const bySlot = new Map<string, string[]>();
     for (const a of created) bySlot.set(a.start_time, [...(bySlot.get(a.start_time) ?? []), a.id]);
@@ -922,17 +924,17 @@ export default function CalendarPage() {
     let errorMessage: string | null = null;
     for (const [primaryId, ...siblingIds] of bySlot.values()) {
       try {
-        const { meetLink, sharedIds } = await addAppointmentMeet(primaryId, true, siblingIds);
-        if (!meetLink) continue;
-        links[primaryId] = meetLink;
-        for (const id of sharedIds) links[id] = meetLink;
+        const { meetUrl, sharedIds } = await addAppointmentMeet(primaryId, true, siblingIds);
+        if (!meetUrl) continue;
+        links[primaryId] = meetUrl;
+        for (const id of sharedIds) links[id] = meetUrl;
       } catch (err) {
         errorMessage = err instanceof Error ? err.message : "Failed to create Google Meet link";
         break;
       }
     }
     setMeetLinks((prev) => ({ ...prev, ...links }));
-    return errorMessage;
+    return { errorMessage, links };
   }
   const [draftTitle, setDraftTitle] = useState("");
   const [draftDate, setDraftDate] = useState("");
@@ -2984,11 +2986,15 @@ export default function CalendarPage() {
         const result = await response.json();
         const createdAppointments = result.appointments || [];
 
+        let createdMeetLinks: Record<string, string> = {};
         if (createAddMeet && createdAppointments.length > 0) {
-          const meetError = await attachMeetToNewAppointments(
+          const { errorMessage: meetError, links } = await attachMeetToNewAppointments(
             createdAppointments.map((a: { id: string; start_time: string }) => ({ id: a.id, start_time: a.start_time })),
           );
-          if (meetError) window.alert(`Appointment created, but the Google Meet link failed: ${meetError}`);
+          createdMeetLinks = links;
+          if (meetError && !meetError.toLowerCase().includes("not connected")) {
+            window.alert(`Appointment created, but the Google Meet link failed: ${meetError}`);
+          }
         }
         
         // Focus calendar on the booked date
@@ -3017,7 +3023,10 @@ export default function CalendarPage() {
             .single();
           
           if (fullApptData) {
-            void sendAppointmentConfirmationEmail(fullApptData as unknown as CalendarAppointment);
+            void sendAppointmentConfirmationEmail(
+              fullApptData as unknown as CalendarAppointment,
+              createdMeetLinks[firstAppt.id] ?? null,
+            );
           }
         }
         
@@ -3089,9 +3098,15 @@ export default function CalendarPage() {
 
         const inserted = data as unknown as CalendarAppointment;
 
+        let insertedMeetUrl: string | null = null;
         if (createAddMeet) {
-          const meetError = await attachMeetToNewAppointments([{ id: inserted.id, start_time: inserted.start_time }]);
-          if (meetError) window.alert(`Appointment created, but the Google Meet link failed: ${meetError}`);
+          const { errorMessage: meetError, links } = await attachMeetToNewAppointments([
+            { id: inserted.id, start_time: inserted.start_time },
+          ]);
+          insertedMeetUrl = links[inserted.id] ?? null;
+          if (meetError && !meetError.toLowerCase().includes("not connected")) {
+            window.alert(`Appointment created, but the Google Meet link failed: ${meetError}`);
+          }
         }
 
         // Focus calendar on the booked date so the new appointment is visible
@@ -3108,7 +3123,7 @@ export default function CalendarPage() {
           );
         }
 
-        void sendAppointmentConfirmationEmail(inserted);
+        void sendAppointmentConfirmationEmail(inserted, insertedMeetUrl);
 
         setAppointments((prev) => {
           const next = [...prev, inserted];
@@ -3129,7 +3144,7 @@ export default function CalendarPage() {
       setDraftTime("");
       setTimeSearch("");
       setDraftLocation("");
-      setCreateAddMeet(false);
+      setCreateAddMeet(true);
       setDraftDescription("");
       setCreatePatientSearch("");
       setCreatePatientId(null);
@@ -4668,6 +4683,14 @@ export default function CalendarPage() {
                                   </span>
                                 ) : null}
                                 <span className="truncate">{patientName || serviceLabel}</span>
+                                {meetLinks[appt.id] && (
+                                  <span
+                                    title={meetLinks[appt.id]}
+                                    className="ml-auto flex-shrink-0 rounded bg-sky-100 px-1 text-[8px] font-semibold text-sky-700"
+                                  >
+                                    Meet
+                                  </span>
+                                )}
                               </div>
                               <div className="truncate text-[10px] text-slate-500">
                                 {timeLabel} {serviceLabel ? `• ${serviceLabel}` : ""}
@@ -5010,6 +5033,14 @@ export default function CalendarPage() {
                                               </span>
                                             ) : null}
                                             <span className="truncate">{patientName || serviceLabel}</span>
+                                            {meetLinks[appt.id] && (
+                                              <span
+                                                title={meetLinks[appt.id]}
+                                                className="ml-auto flex-shrink-0 rounded bg-sky-100 px-1 text-[8px] font-semibold text-sky-700"
+                                              >
+                                                Meet
+                                              </span>
+                                            )}
                                           </div>
                                           <div className="truncate text-[9px] text-slate-600">
                                             {timeLabel} {serviceLabel ? `• ${serviceLabel}` : ""}
@@ -5056,7 +5087,11 @@ export default function CalendarPage() {
                                             </div>
                                           )}
                                           {appt.location && <div className="text-slate-500 mt-1">📍 {appt.location}</div>}
-                                          {meetLinks[appt.id] && <div className="text-sky-600 mt-1">🎥 Google Meet video call</div>}
+                                          {meetLinks[appt.id] && (
+                                            <div className="text-sky-600 mt-1 truncate">
+                                              Google Meet: {meetLinks[appt.id]}
+                                            </div>
+                                          )}
                                           {notes && <div className="text-slate-600 mt-1 italic border-t border-slate-100 pt-1">📝 {notes}</div>}
                                         </div>
                                       </div>
@@ -6399,7 +6434,7 @@ export default function CalendarPage() {
                     onChange={(e) => setCreateAddMeet(e.target.checked)}
                     className="h-3.5 w-3.5 rounded border-slate-300 text-sky-600 focus:ring-sky-500"
                   />
-                  <span className="text-[11px] font-medium text-slate-700">🎥 Video call — add a Google Meet link and email the invite to the patient</span>
+                  <span className="text-[11px] font-medium text-slate-700">Google Meet — create an open video call link and include it in confirmation &amp; reminder emails</span>
                 </label>
                 <div className="space-y-1">
                   <p className="text-[11px] font-medium text-slate-600">{t("modal.fields.consultationDuration")}</p>

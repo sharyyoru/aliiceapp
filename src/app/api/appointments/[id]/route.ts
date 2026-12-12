@@ -47,7 +47,10 @@ export async function PATCH(
       );
     }
 
-    if (data?.google_event_id && ("start_time" in updateData || "end_time" in updateData || "status" in updateData)) {
+    if (
+      (data?.meet_url || data?.meet_space_name || data?.meet_link || data?.google_event_id) &&
+      "status" in updateData
+    ) {
       await syncAppointmentMeet(id);
     }
     
@@ -94,8 +97,15 @@ export async function GET(
     }
     
     // Video-call links are only served through the authenticated Google Meet endpoint.
-    const { meet_link: _meetLink, google_event_id: _eventId, google_event_owner: _owner, ...publicData } = data;
-    void _meetLink; void _eventId; void _owner;
+    const {
+      meet_url: _meetUrl,
+      meet_space_name: _meetSpaceName,
+      meet_link: _meetLink,
+      google_event_id: _eventId,
+      google_event_owner: _owner,
+      ...publicData
+    } = data;
+    void _meetUrl; void _meetSpaceName; void _meetLink; void _eventId; void _owner;
     return NextResponse.json(publicData);
   } catch (err) {
     console.error("Error in GET /api/appointments/[id]:", err);

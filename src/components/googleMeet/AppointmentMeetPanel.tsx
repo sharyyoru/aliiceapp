@@ -28,7 +28,7 @@ export default function AppointmentMeetPanel({ appointmentId, meetLink, onChange
       onChange(link);
     } catch (err) {
       const msg = err instanceof Error ? err.message : "Failed to create Google Meet link";
-      if (msg.toLowerCase().includes("not connected")) setNotConnected(true);
+      if (msg.toLowerCase().includes("not connected") || msg.toLowerCase().includes("reconnect")) setNotConnected(true);
       setError(msg);
     } finally {
       setBusy(false);
@@ -36,7 +36,7 @@ export default function AppointmentMeetPanel({ appointmentId, meetLink, onChange
   }
 
   async function handleRemove() {
-    if (!window.confirm("Remove the Google Meet link and cancel the calendar invitation?")) return;
+    if (!window.confirm("Remove the Google Meet link from this appointment?")) return;
     setBusy(true);
     setError(null);
     try {

@@ -12,6 +12,7 @@ type MeetAppointment = {
   status: string | null;
   reason: string | null;
   title: string | null;
+  meet_url?: string | null;
   meet_link: string | null;
   provider: { id: string; name: string | null } | null;
 };
@@ -25,14 +26,28 @@ export default function PatientMeetCallsCard({ patientId }: { patientId: string 
     supabaseClient
       .from("appointments")
       .select(
-        "id, start_time, end_time, status, reason, title, meet_link, provider:providers(id, name)"
+        "id, start_time, end_time, status, reason, title, meet_url, meet_link, provider:providers(id, name)"
       )
       .eq("patient_id", patientId)
-      .not("meet_link", "is", null)
+      .or("meet_url.not.is.null,meet_link.not.is.null")
       .order("start_time", { ascending: false })
-      .then(({ data, error }) => {
+      .then(async ({ data, error }) => {
         if (!mounted) return;
-        if (!error && data) setAppointments(data as unknown as MeetAppointment[]);
+        if (!error && data) {
+          setAppointments(data as unknown as MeetAppointment[]);
+          setLoading(false);
+          return;
+        }
+        const { data: legacyData, error: legacyError } = await supabaseClient
+          .from("appointments")
+          .select(
+            "id, start_time, end_time, status, reason, title, meet_link, provider:providers(id, name)"
+          )
+          .eq("patient_id", patientId)
+          .not("meet_link", "is", null)
+          .order("start_time", { ascending: false });
+        if (!mounted) return;
+        if (!legacyError && legacyData) setAppointments(legacyData as unknown as MeetAppointment[]);
         setLoading(false);
       });
     return () => {
@@ -75,10 +90,10 @@ export default function PatientMeetCallsCard({ patientId }: { patientId: string 
           {appt.status}
         </span>
       ) : null}
-      {appt.meet_link ? (
+      {appt.meet_url || appt.meet_link ? (
         <button
           type="button"
-          onClick={() => openCallPopup(appt.meet_link!)}
+          onClick={() => openCallPopup((appt.meet_url || appt.meet_link)!)}
           className={`rounded-md px-2.5 py-1 text-xs font-medium ${
             isPast
               ? "text-slate-500 underline-offset-2 hover:underline"

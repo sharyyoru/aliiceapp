@@ -4,6 +4,7 @@ import { formatSwissDateWithWeekday, formatSwissTimeAmPm } from "@/lib/swissTime
 import { brandedEmail, infoRow, infoTable, LOGO_URL } from "@/utils/emailTemplate";
 import { sendSystemEmailUnified, isEmailConfigured } from "@/lib/email";
 import { resolveProviderId, checkStartTimeBookable } from "@/lib/bookingAvailability";
+import { ensureAppointmentMeet } from "@/lib/googleMeet";
 
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || "https://placeholder.supabase.co";
 const supabaseServiceKey = process.env.SUPABASE_SERVICE_ROLE_KEY || "placeholder-key";
@@ -93,7 +94,8 @@ function generatePatientConfirmationEmail(
   location: string | null,
   language: string,
   appointmentId?: string,
-  formUrl?: string
+  formUrl?: string,
+  meetUrl?: string | null
 ): string {
   const isFrench = language === "fr";
   const salutation = getSalutation(lastName, gender, language);
@@ -115,6 +117,8 @@ function generatePatientConfirmationEmail(
       clinicAddress: "Voie du Chariot 6<br>1003 Lausanne",
       prepareVisit: "To prepare your visit in the best conditions, please confirm your attendance and complete your patient information form prior to your appointment via the link below.",
       confirmAndComplete: "Confirm my appointment & complete my file",
+      videoCall: "Video call",
+      joinMeet: "Join Google Meet",
     },
     fr: {
       subject: "Votre rendez-vous au sein de Maison Tóā",
@@ -131,6 +135,8 @@ function generatePatientConfirmationEmail(
       clinicAddress: "Voie du Chariot 6<br>1003 Lausanne",
       prepareVisit: "Afin de préparer votre venue dans les meilleures conditions, nous vous invitons à confirmer votre présence et à compléter votre fiche patient avant votre rendez-vous via le lien ci-dessous.",
       confirmAndComplete: "Confirmer ma présence & compléter ma fiche patient",
+      videoCall: "Visioconférence",
+      joinMeet: "Rejoindre Google Meet",
     },
   };
 
@@ -147,13 +153,28 @@ function generatePatientConfirmationEmail(
     infoRow(texts.date, formatDate(appointmentDate, language)) +
     infoRow(texts.time, formatTime(appointmentDate, language)) +
     infoRow(texts.treatment, service) +
-    (location ? infoRow(isFrench ? "Lieu" : "Location", location) : "");
+    (location ? infoRow(isFrench ? "Lieu" : "Location", location) : "") +
+    (meetUrl
+      ? infoRow(
+          texts.videoCall,
+          `<a href="${meetUrl}" style="color: #0ea5e9; text-decoration: underline;">${meetUrl}</a>`
+        )
+      : "");
 
   const body = `
     <p style="margin: 0 0 20px 0; font-size: 15px; color: #1a1a18;">${salutation}</p>
     <p style="margin: 0 0 20px 0; color: #4a4742;">${texts.confirmed}</p>
     <p style="margin: 0 0 8px 0; color: #8a8578; font-size: 13px; letter-spacing: 0.04em; text-transform: uppercase;">${texts.yourAppointment}</p>
     ${infoTable(rows)}
+    ${meetUrl ? `
+    <table cellpadding="0" cellspacing="0" border="0" style="width: 100%; margin: 0 0 24px 0;">
+      <tr>
+        <td>
+          <a href="${meetUrl}" style="display: block; background-color: #0284c7; color: #ffffff; text-decoration: none; padding: 14px 24px; border-radius: 8px; text-align: center; font-size: 14px; font-weight: 600;">${texts.joinMeet}</a>
+        </td>
+      </tr>
+    </table>
+    ` : ''}
     ${formUrl ? `
     <p style="margin: 24px 0 16px 0; color: #4a4742;">${texts.prepareVisit}</p>
     <table cellpadding="0" cellspacing="0" border="0" style="width: 100%; margin: 0 0 24px 0;">
@@ -193,7 +214,8 @@ function generateDoctorNotificationEmail(
   appointmentDate: Date,
   service: string,
   notes: string | null,
-  location: string | null
+  location: string | null,
+  meetUrl?: string | null
 ): string {
   const patientRows =
     infoRow("Name", patientName) +
@@ -204,7 +226,13 @@ function generateDoctorNotificationEmail(
     infoRow("Date", formatDate(appointmentDate)) +
     infoRow("Time", formatTime(appointmentDate)) +
     infoRow("Service", service) +
-    (location ? infoRow("Location", location) : "");
+    (location ? infoRow("Location", location) : "") +
+    (meetUrl
+      ? infoRow(
+          "Video Call",
+          `<a href="${meetUrl}" style="color: #0ea5e9; text-decoration: underline;">${meetUrl}</a>`
+        )
+      : "");
 
   const body = `
     <p style="margin: 0 0 20px 0; font-size: 15px; color: #1a1a18;">Dear ${doctorName},</p>
@@ -482,6 +510,10 @@ export async function POST(request: Request) {
       );
     }
 
+    // Create an OPEN Google Meet space for this appointment (best-effort)
+    const meetSpace = await ensureAppointmentMeet(appointment.id);
+    const meetUrl = meetSpace?.meetUrl ?? null;
+
     // If this is a new patient, trigger the patient-created workflow to create deal and task
     if (isNewPatient) {
       try {
@@ -551,7 +583,8 @@ export async function POST(request: Request) {
         location || null,
         language,
         appointment.id,
-        formUrl
+        formUrl,
+        meetUrl
       );
       await sendEmail(email, emailSubject, patientEmailHtml);
       console.log("✓ Patient confirmation email sent successfully to:", email);
@@ -569,7 +602,8 @@ export async function POST(request: Request) {
         appointmentDateObj,
         service,
         notes || null,
-        location || null
+        location || null,
+        meetUrl
       );
       await sendEmail(
         doctorEmail,
@@ -584,6 +618,8 @@ export async function POST(request: Request) {
     return NextResponse.json({
       ok: true,
       appointmentId: appointment.id,
+      meetUrl,
+      meetSpaceName: meetSpace?.meetSpaceName ?? null,
       message: "Appointment booked successfully",
     });
   } catch (error) {

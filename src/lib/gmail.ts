@@ -24,20 +24,26 @@ const USERINFO_URL = "https://www.googleapis.com/oauth2/v2/userinfo";
 const GMAIL_API = "https://gmail.googleapis.com/gmail/v1/users/me";
 
 // Scopes: send mail, read threads (for reply sync), read the account email,
-// and manage Google Calendar events (agenda + Google Meet links).
+// manage Google Calendar events, and create Google Meet spaces.
 export const GMAIL_SCOPES = [
   "https://www.googleapis.com/auth/gmail.send",
   "https://www.googleapis.com/auth/gmail.readonly",
   "https://www.googleapis.com/auth/calendar.events",
+  "https://www.googleapis.com/auth/meetings.space.created",
   "https://www.googleapis.com/auth/userinfo.email",
   "openid",
 ];
 
 // Scope required to read/write calendar events.
 export const CALENDAR_SCOPE = "https://www.googleapis.com/auth/calendar.events";
+export const MEET_SPACE_SCOPE = "https://www.googleapis.com/auth/meetings.space.created";
 
 export function hasCalendarScope(scope: string | null | undefined): boolean {
   return !!scope && scope.includes(CALENDAR_SCOPE);
+}
+
+export function hasMeetSpaceScope(scope: string | null | undefined): boolean {
+  return !!scope && scope.includes(MEET_SPACE_SCOPE);
 }
 
 export function isGmailConfigured(): boolean {

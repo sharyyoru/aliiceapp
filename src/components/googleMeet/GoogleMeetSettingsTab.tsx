@@ -13,6 +13,8 @@ import {
 
 const ERROR_LABELS: Record<string, string> = {
   access_denied: "Google sign-in was cancelled.",
+  meet_permission_not_granted:
+    "Google Meet permission (meetings.space.created) was not granted. Please tick the Google Meet checkbox on the consent screen.",
   calendar_permission_not_granted: "Calendar permission was not granted. Please tick the Google Calendar checkbox on the consent screen.",
   storage_failed: "Could not save the connection. Make sure the Google Meet database migration has been applied.",
 };
@@ -77,9 +79,9 @@ export default function GoogleMeetSettingsTab() {
           <div className="flex-1">
             <h2 className="text-base font-semibold text-slate-800">Google Meet video calls</h2>
             <p className="mt-1 text-sm text-slate-500">
-              Connect a Google account to schedule video consultations. Each video appointment gets a Google Meet
-              link, a Google Calendar event, and an email invitation to the patient. Everyone in your clinic can
-              then add Meet links to appointments from the calendar.
+              Connect <strong>wilson@aliice.app</strong> with Google Meet permission (<code>meetings.space.created</code>)
+              to automatically create an open Google Meet space per appointment. Patients can join directly from their
+              confirmation and reminder emails without signing in to a Google account.
             </p>
           </div>
         </div>
@@ -121,6 +123,25 @@ export default function GoogleMeetSettingsTab() {
                   Disconnect
                 </button>
               </div>
+            </div>
+          ) : status.needsReconnect ? (
+            <div className="space-y-3">
+              <div className="flex items-start gap-2 rounded-lg bg-amber-50 p-3 text-sm text-amber-800">
+                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+                <span>
+                  Connected as <strong>{status.googleEmail}</strong>, but the <code>meetings.space.created</code>{" "}
+                  permission is missing. Reconnect to enable open Google Meet spaces.
+                </span>
+              </div>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void handleConnect()}
+                className="inline-flex items-center gap-2 rounded-lg bg-sky-600 px-4 py-2 text-sm font-medium text-white hover:bg-sky-700 disabled:opacity-50"
+              >
+                {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Video className="h-4 w-4" />}
+                Reconnect wilson@aliice.app
+              </button>
             </div>
           ) : (
             <div className="flex flex-wrap items-center justify-between gap-3">

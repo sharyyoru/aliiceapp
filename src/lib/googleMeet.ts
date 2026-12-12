@@ -1,31 +1,45 @@
 /**
- * Google Meet video calls for clinic appointments.
+ * Google Meet REST API v2 video calls for clinic appointments.
  *
- * A clinic connects one Google account (per organization, or per user when the
- * user has no active organization). That account owns the Google Calendar
- * events that carry the Meet links. Reuses the Google OAuth client and the
- * redirect URI of the admin Gmail integration (see gmail.ts), so no extra
- * Google Cloud configuration is needed.
+ * Uses OAuth2 (defaulting to wilson@aliice.app) with scope
+ * `https://www.googleapis.com/auth/meetings.space.created` and creates one
+ * Meet space per appointment via `POST https://meet.googleapis.com/v2/spaces`
+ * with `config.accessType = "OPEN"`, storing `meet_url` and `meet_space_name`
+ * on the appointment.
+ *
+ * Reuses the Google OAuth client and redirect URI of `/api/admin/gmail/callback`
+ * (see gmail.ts), so no extra Google Cloud redirect URI is needed.
  */
 
 import crypto from "crypto";
 import { createClient } from "@supabase/supabase-js";
 import { supabaseAdmin } from "@/lib/supabaseAdmin";
-import { GOOGLE_OAUTH_REDIRECT_URI, isGmailConfigured, getGoogleEmail } from "@/lib/gmail";
-import { createEvent, updateEvent, deleteEvent, type GoogleCalendarEvent } from "@/lib/googleCalendar";
+import {
+  GOOGLE_OAUTH_REDIRECT_URI,
+  MEET_SPACE_SCOPE,
+  isGmailConfigured,
+  getGoogleEmail,
+  getValidAccessToken,
+  hasMeetSpaceScope,
+} from "@/lib/gmail";
 
 const GOOGLE_CLIENT_ID = process.env.GOOGLE_CLIENT_ID || "";
 const GOOGLE_CLIENT_SECRET = process.env.GOOGLE_CLIENT_SECRET || "";
 const OAUTH_AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth";
 const OAUTH_TOKEN_URL = "https://oauth2.googleapis.com/token";
+const MEET_SPACES_API = "https://meet.googleapis.com/v2/spaces";
 const STATE_TTL_MS = 15 * 60 * 1000;
 
+export const DEFAULT_MEET_ACCOUNT_EMAIL =
+  process.env.GOOGLE_MEET_ACCOUNT_EMAIL || "wilson@aliice.app";
+
 export const MEET_SCOPES = [
-  "https://www.googleapis.com/auth/calendar.events",
+  MEET_SPACE_SCOPE,
   "https://www.googleapis.com/auth/userinfo.email",
   "openid",
 ];
 
+export { MEET_SPACE_SCOPE, hasMeetSpaceScope };
 export const isGoogleMeetConfigured = isGmailConfigured;
 
 // ─── Auth helpers ─────────────────────────────────────────────────────────────
@@ -92,7 +106,7 @@ export function parseMeetState(raw: string): MeetState | null {
   }
 }
 
-export function getMeetAuthUrl(state: string, loginHint?: string): string {
+export function getMeetAuthUrl(state: string, loginHint: string = DEFAULT_MEET_ACCOUNT_EMAIL): string {
   const url = new URL(OAUTH_AUTH_URL);
   url.searchParams.set("client_id", GOOGLE_CLIENT_ID);
   url.searchParams.set("redirect_uri", GOOGLE_OAUTH_REDIRECT_URI);
@@ -100,6 +114,7 @@ export function getMeetAuthUrl(state: string, loginHint?: string): string {
   url.searchParams.set("scope", MEET_SCOPES.join(" "));
   url.searchParams.set("access_type", "offline");
   url.searchParams.set("prompt", "consent");
+  url.searchParams.set("include_granted_scopes", "true");
   url.searchParams.set("state", state);
   if (loginHint) url.searchParams.set("login_hint", loginHint);
   return url.toString();
@@ -153,16 +168,16 @@ export async function handleMeetCallback(
     target.searchParams.set("reason", tokens.error || "token_exchange_failed");
     return target;
   }
-  if (!tokens.scope?.includes("calendar.events")) {
+  if (!hasMeetSpaceScope(tokens.scope)) {
     target.searchParams.set("meet", "error");
-    target.searchParams.set("reason", "calendar_permission_not_granted");
+    target.searchParams.set("reason", "meet_permission_not_granted");
     return target;
   }
 
   const googleEmail = await getGoogleEmail(tokens.access_token);
   const record: Record<string, unknown> = {
     owner_key: state.o,
-    google_email: googleEmail || "unknown",
+    google_email: googleEmail || DEFAULT_MEET_ACCOUNT_EMAIL,
     access_token: tokens.access_token,
     token_expiry: new Date(Date.now() + (tokens.expires_in ?? 3600) * 1000).toISOString(),
     scope: tokens.scope ?? null,
@@ -202,14 +217,117 @@ export async function getMeetConnection(ownerKey: string): Promise<MeetConnectio
   return (data as MeetConnection) || null;
 }
 
+/**
+ * Finds the best available Meet connection: first the caller's `ownerKey`,
+ * then any `google_meet_connections` row for `wilson@aliice.app`, then an
+ * `admin_gmail_accounts` row for `wilson@aliice.app`.
+ */
+export async function getEffectiveMeetConnection(
+  ownerKey?: string | null
+): Promise<{
+  source: "google_meet_connections" | "admin_gmail_accounts";
+  ownerKey: string;
+  googleEmail: string;
+  hasScope: boolean;
+  connected: boolean;
+  conn?: MeetConnection;
+  adminEmail?: string;
+} | null> {
+  let scopeMissingFallback: {
+    source: "google_meet_connections" | "admin_gmail_accounts";
+    ownerKey: string;
+    googleEmail: string;
+    hasScope: boolean;
+    connected: boolean;
+    conn?: MeetConnection;
+    adminEmail?: string;
+  } | null = null;
+
+  // 1. Direct owner connection in google_meet_connections
+  if (ownerKey) {
+    try {
+      const direct = await getMeetConnection(ownerKey);
+      if (direct?.refresh_token) {
+        const hasScope = hasMeetSpaceScope(direct.scope);
+        const entry = {
+          source: "google_meet_connections" as const,
+          ownerKey: direct.owner_key,
+          googleEmail: direct.google_email,
+          hasScope,
+          connected: true,
+          conn: direct,
+        };
+        if (hasScope) return entry;
+        scopeMissingFallback = entry;
+      }
+    } catch {
+      // ignore and try fallback
+    }
+  }
+
+  // 2. Fallback: google_meet_connections row for DEFAULT_MEET_ACCOUNT_EMAIL (wilson@aliice.app)
+  try {
+    const { data: emailRows } = await supabaseAdmin
+      .from("google_meet_connections")
+      .select("owner_key, google_email, access_token, refresh_token, token_expiry, scope")
+      .ilike("google_email", DEFAULT_MEET_ACCOUNT_EMAIL)
+      .not("refresh_token", "is", null)
+      .limit(5);
+    for (const row of (emailRows || []) as MeetConnection[]) {
+      const hasScope = hasMeetSpaceScope(row.scope);
+      const entry = {
+        source: "google_meet_connections" as const,
+        ownerKey: row.owner_key,
+        googleEmail: row.google_email,
+        hasScope,
+        connected: true,
+        conn: row,
+      };
+      if (hasScope) return entry;
+      if (!scopeMissingFallback) scopeMissingFallback = entry;
+    }
+  } catch {
+    // ignore and try admin_gmail_accounts
+  }
+
+  // 3. Fallback: admin_gmail_accounts row for DEFAULT_MEET_ACCOUNT_EMAIL (wilson@aliice.app)
+  try {
+    const { data: adminRows } = await supabaseAdmin
+      .from("admin_gmail_accounts")
+      .select("admin_email, google_email, refresh_token, scope")
+      .or(`google_email.ilike.${DEFAULT_MEET_ACCOUNT_EMAIL},admin_email.ilike.${DEFAULT_MEET_ACCOUNT_EMAIL}`)
+      .not("refresh_token", "is", null)
+      .limit(5);
+    for (const row of (adminRows || []) as Array<{
+      admin_email: string;
+      google_email: string;
+      refresh_token: string | null;
+      scope: string | null;
+    }>) {
+      const hasScope = hasMeetSpaceScope(row.scope);
+      const entry = {
+        source: "admin_gmail_accounts" as const,
+        ownerKey: `admin:${row.admin_email}`,
+        googleEmail: row.google_email,
+        hasScope,
+        connected: true,
+        adminEmail: row.admin_email,
+      };
+      if (hasScope) return entry;
+      if (!scopeMissingFallback) scopeMissingFallback = entry;
+    }
+  } catch {
+    // ignore
+  }
+
+  return scopeMissingFallback;
+}
+
 export async function deleteMeetConnection(ownerKey: string): Promise<void> {
   await supabaseAdmin.from("google_meet_connections").delete().eq("owner_key", ownerKey);
 }
 
-export async function getMeetAccessToken(ownerKey: string): Promise<string | null> {
-  const conn = await getMeetConnection(ownerKey);
-  if (!conn) return null;
-
+async function refreshMeetConnectionToken(conn: MeetConnection): Promise<string | null> {
   const now = Date.now();
   const expiry = conn.token_expiry ? new Date(conn.token_expiry).getTime() : 0;
   if (conn.access_token && expiry - 60_000 > now) return conn.access_token;
@@ -227,11 +345,87 @@ export async function getMeetAccessToken(ownerKey: string): Promise<string | nul
       token_expiry: new Date(now + (refreshed.expires_in ?? 3600) * 1000).toISOString(),
       updated_at: new Date().toISOString(),
     })
-    .eq("owner_key", ownerKey);
+    .eq("owner_key", conn.owner_key);
   return refreshed.access_token;
 }
 
-// ─── Appointment events ───────────────────────────────────────────────────────
+export async function getMeetAccessToken(
+  ownerKey?: string | null
+): Promise<{ accessToken: string; ownerKey: string; googleEmail: string } | null> {
+  const effective = await getEffectiveMeetConnection(ownerKey);
+  if (!effective || !effective.connected) return null;
+  if (!effective.hasScope) {
+    throw new Error("GOOGLE_MEET_SCOPE_MISSING");
+  }
+
+  if (effective.source === "google_meet_connections" && effective.conn) {
+    const accessToken = await refreshMeetConnectionToken(effective.conn);
+    if (!accessToken) return null;
+    return { accessToken, ownerKey: effective.ownerKey, googleEmail: effective.googleEmail };
+  }
+
+  if (effective.source === "admin_gmail_accounts" && effective.adminEmail) {
+    const tokenData = await getValidAccessToken(effective.adminEmail);
+    if (!tokenData) return null;
+    return {
+      accessToken: tokenData.accessToken,
+      ownerKey: effective.ownerKey,
+      googleEmail: tokenData.googleEmail,
+    };
+  }
+
+  return null;
+}
+
+// ─── Google Meet REST API v2 Spaces ───────────────────────────────────────────
+export type GoogleMeetSpace = {
+  name: string;
+  meetingUri: string;
+  meetingCode?: string;
+  config?: {
+    accessType?: string;
+    entryPointAccess?: string;
+  };
+};
+
+/**
+ * Creates a Google Meet space with `config.accessType = "OPEN"` via
+ * `POST https://meet.googleapis.com/v2/spaces` so patients can join directly
+ * without signing in to a Google account.
+ */
+export async function createMeetSpace(accessToken: string): Promise<GoogleMeetSpace> {
+  const res = await fetch(MEET_SPACES_API, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({
+      config: {
+        accessType: "OPEN",
+      },
+    }),
+  });
+
+  const text = await res.text().catch(() => "");
+  if (!res.ok) {
+    throw new Error(`Google Meet createSpace failed (${res.status}): ${text}`);
+  }
+
+  const data = JSON.parse(text) as Partial<GoogleMeetSpace>;
+  if (!data.name || !data.meetingUri) {
+    throw new Error(`Google Meet createSpace returned incomplete space: ${text}`);
+  }
+
+  return {
+    name: data.name,
+    meetingUri: data.meetingUri,
+    meetingCode: data.meetingCode,
+    config: data.config,
+  };
+}
+
+// ─── Appointment Meet spaces ──────────────────────────────────────────────────
 export type AppointmentForMeet = {
   id: string;
   start_time: string;
@@ -240,6 +434,8 @@ export type AppointmentForMeet = {
   reason?: string | null;
   notes?: string | null;
   organization_id?: string | null;
+  meet_url?: string | null;
+  meet_space_name?: string | null;
   meet_link?: string | null;
   google_event_id?: string | null;
   google_event_owner?: string | null;
@@ -247,138 +443,101 @@ export type AppointmentForMeet = {
   provider?: { organization_id?: string | null } | null;
 };
 
-function appointmentSummary(appt: AppointmentForMeet): string {
-  const patientName = [appt.patient?.first_name, appt.patient?.last_name].filter(Boolean).join(" ");
-  const base = (appt.title || appt.reason || "Appointment").replace(/\s*\[[^\]]*\]/g, "").trim() || "Appointment";
-  return patientName ? `${base} – ${patientName}` : base;
-}
-
-function appointmentEnd(appt: AppointmentForMeet): string {
-  if (appt.end_time) return appt.end_time;
-  return new Date(new Date(appt.start_time).getTime() + 30 * 60 * 1000).toISOString();
-}
+export type UpsertMeetResult = {
+  meetUrl: string;
+  meetSpaceName: string;
+  meetLink: string;
+  ownerKey: string;
+};
 
 /**
- * Creates (or re-syncs) the Google Calendar event with a Meet link for an
- * appointment. Returns the updated Meet fields.
+ * Creates a Google Meet space (with `config.accessType = OPEN`) for an
+ * appointment and persists `meet_url` + `meet_space_name` (and `meet_link` for
+ * backward compatibility). If the appointment already has a space, returns it.
  */
 export async function upsertAppointmentMeet(
-  ownerKey: string,
+  ownerKey: string | null | undefined,
   appt: AppointmentForMeet,
-  invitePatient: boolean
-): Promise<{ meetLink: string | null; eventId: string; htmlLink: string | null }> {
-  const accessToken = await getMeetAccessToken(appt.google_event_owner || ownerKey);
-  if (!accessToken) throw new Error("GOOGLE_NOT_CONNECTED");
-
-  const attendees = invitePatient && appt.patient?.email ? [appt.patient.email] : [];
-  const input = {
-    summary: appointmentSummary(appt),
-    description: appt.notes || "Video consultation via Google Meet.",
-    start: new Date(appt.start_time).toISOString(),
-    end: new Date(appointmentEnd(appt)).toISOString(),
-    timeZone: "Europe/Zurich",
-    sendUpdates: (invitePatient ? "all" : "none") as "all" | "none",
-  };
-
-  let event: GoogleCalendarEvent | null = null;
-  let eventId = appt.google_event_id || null;
-  if (eventId) {
-    // A shared (multi-doctor) event only follows this appointment while all sharers keep the same slot;
-    // otherwise this appointment gets its own event.
-    const { data: sharers } = await supabaseAdmin
-      .from("appointments")
-      .select("start_time, end_time")
-      .eq("google_event_id", eventId)
-      .neq("id", appt.id);
-    const sameSlot = (t: string | null | undefined, u: string | null | undefined) =>
-      !!t && !!u && new Date(t).getTime() === new Date(u).getTime();
-    if (
-      (sharers || []).some(
-        (s) =>
-          !sameSlot(s.start_time, appt.start_time) ||
-          !sameSlot(appointmentEnd({ id: "", start_time: s.start_time, end_time: s.end_time }), appointmentEnd(appt))
-      )
-    ) {
-      eventId = null;
-    }
-  }
-  if (eventId) {
-    try {
-      event = await updateEvent(accessToken, eventId, {
-        ...input,
-        ...(attendees.length ? { attendees } : {}),
-      });
-    } catch (err) {
-      // The event is not in the connected calendar (e.g. the clinic switched Google accounts): recreate it.
-      if (!isEventGoneError(err)) throw err;
-    }
-  }
-  if (!event) {
-    event = await createEvent(accessToken, { ...input, attendees, addMeet: true });
+): Promise<UpsertMeetResult> {
+  if (appt.meet_url && appt.meet_space_name) {
+    return {
+      meetUrl: appt.meet_url,
+      meetSpaceName: appt.meet_space_name,
+      meetLink: appt.meet_url,
+      ownerKey: appt.google_event_owner || ownerKey || `account:${DEFAULT_MEET_ACCOUNT_EMAIL}`,
+    };
   }
 
-  const meetLink = event.hangoutLink || (eventId === event.id ? appt.meet_link : null) || null;
+  const token = await getMeetAccessToken(appt.google_event_owner || ownerKey);
+  if (!token) throw new Error("GOOGLE_NOT_CONNECTED");
+
+  const space = await createMeetSpace(token.accessToken);
+
   const { error } = await supabaseAdmin
     .from("appointments")
     .update({
-      meet_link: meetLink,
-      google_event_id: event.id,
-      google_event_owner: appt.google_event_owner || ownerKey,
+      meet_url: space.meetingUri,
+      meet_space_name: space.name,
+      meet_link: space.meetingUri,
+      google_event_owner: token.ownerKey,
     })
     .eq("id", appt.id);
   if (error) throw new Error(error.message);
 
-  return { meetLink, eventId: event.id, htmlLink: event.htmlLink || null };
+  return {
+    meetUrl: space.meetingUri,
+    meetSpaceName: space.name,
+    meetLink: space.meetingUri,
+    ownerKey: token.ownerKey,
+  };
 }
 
-function isEventGoneError(err: unknown): boolean {
-  return err instanceof Error && /\((404|410)\)/.test(err.message);
-}
-
-export async function removeAppointmentMeet(ownerKey: string, appt: AppointmentForMeet): Promise<void> {
-  const accessToken = appt.google_event_id ? await getMeetAccessToken(appt.google_event_owner || ownerKey) : null;
-  if (appt.google_event_id && !accessToken) throw new Error("GOOGLE_NOT_CONNECTED");
-
-  // Detach first, then delete the event once no appointment references it (multi-doctor bookings share one).
-  const { error } = await supabaseAdmin
-    .from("appointments")
-    .update({ meet_link: null, google_event_id: null, google_event_owner: null })
-    .eq("id", appt.id);
-  if (error) throw new Error(error.message);
-
-  if (appt.google_event_id && accessToken) {
-    const { count } = await supabaseAdmin
+/**
+ * Best-effort helper to create and attach an OPEN Google Meet space to a newly
+ * created appointment. Returns null (without throwing) when Google Meet is not
+ * connected or creation fails, so appointment creation is never blocked.
+ */
+export async function ensureAppointmentMeet(
+  appointmentId: string,
+  ownerKey?: string | null
+): Promise<{ meetUrl: string; meetSpaceName: string } | null> {
+  try {
+    const { data, error } = await supabaseAdmin
       .from("appointments")
-      .select("id", { count: "exact", head: true })
-      .eq("google_event_id", appt.google_event_id);
-    if (!count) {
-      try {
-        await deleteEvent(accessToken, appt.google_event_id);
-      } catch (err) {
-        if (!isEventGoneError(err)) {
-          // Restore the reference so the removal can be retried.
-          await supabaseAdmin
-            .from("appointments")
-            .update({
-              meet_link: appt.meet_link ?? null,
-              google_event_id: appt.google_event_id,
-              google_event_owner: appt.google_event_owner ?? null,
-            })
-            .eq("id", appt.id)
-            .is("google_event_id", null);
-          throw err;
-        }
-      }
-    }
+      .select(APPOINTMENT_MEET_SELECT)
+      .eq("id", appointmentId)
+      .maybeSingle();
+    if (error || !data) return null;
+
+    const appt = data as unknown as AppointmentForMeet;
+    const result = await upsertAppointmentMeet(ownerKey, appt);
+    return { meetUrl: result.meetUrl, meetSpaceName: result.meetSpaceName };
+  } catch (err) {
+    console.warn("[google-meet] auto-create space skipped for appointment", appointmentId, err);
+    return null;
   }
 }
 
+export async function removeAppointmentMeet(_ownerKey: string, appt: AppointmentForMeet): Promise<void> {
+  const { error } = await supabaseAdmin
+    .from("appointments")
+    .update({
+      meet_url: null,
+      meet_space_name: null,
+      meet_link: null,
+      google_event_id: null,
+      google_event_owner: null,
+    })
+    .eq("id", appt.id);
+  if (error) throw new Error(error.message);
+}
+
 export const APPOINTMENT_MEET_SELECT =
-  "id, start_time, end_time, title, reason, notes, status, organization_id, meet_link, google_event_id, google_event_owner, patient:patients(first_name, last_name, email, organization_id), provider:providers(organization_id)";
+  "id, start_time, end_time, title, reason, notes, status, organization_id, meet_url, meet_space_name, meet_link, google_event_id, google_event_owner, patient:patients(first_name, last_name, email, organization_id), provider:providers(organization_id)";
 
 /**
- * Keeps an appointment's Google Calendar event in step after a server-side
- * change (reschedule / cancel). No-op for appointments without a Meet event.
+ * Keeps an appointment's Meet fields in step after a server-side change
+ * (clears Meet fields when an appointment is cancelled).
  */
 export async function syncAppointmentMeet(appointmentId: string): Promise<void> {
   try {
@@ -388,13 +547,13 @@ export async function syncAppointmentMeet(appointmentId: string): Promise<void> 
       .eq("id", appointmentId)
       .maybeSingle();
     const appt = data as unknown as (AppointmentForMeet & { status?: string | null }) | null;
-    if (!appt?.google_event_id || !appt.google_event_owner) return;
+    if (!appt) return;
+    const hasMeet = !!(appt.meet_url || appt.meet_space_name || appt.meet_link || appt.google_event_id);
+    if (!hasMeet) return;
     if (appt.status === "cancelled") {
-      await removeAppointmentMeet(appt.google_event_owner, appt);
-    } else {
-      await upsertAppointmentMeet(appt.google_event_owner, appt, true);
+      await removeAppointmentMeet(appt.google_event_owner || "", appt);
     }
   } catch (err) {
-    console.error("[google-meet] failed to sync appointment event:", appointmentId, err);
+    console.error("[google-meet] failed to sync appointment meet:", appointmentId, err);
   }
 }
