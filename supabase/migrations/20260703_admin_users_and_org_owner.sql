@@ -15,16 +15,11 @@ CREATE INDEX IF NOT EXISTS admin_users_email_idx ON admin_users(email);
 ALTER TABLE organizations
   ADD COLUMN IF NOT EXISTS assigned_to_admin_email TEXT;
 
--- Seed initial admin users (upsert so re-running is safe)
+-- Seed initial admin users. No passwords here: each admin sets one with
+-- "Forgot password?" on /admin/login (see 20261217_admin_users_hashed_passwords.sql).
 INSERT INTO admin_users (email, password_hash, full_name, is_active)
 VALUES
-  ('sharyyoru@gmail.com',   'Admin2025!',     'Admin',    true),
-  ('charline@aliice.app',   'Charline2025!',  'Charline', true),
-  ('info@aliice.app',       'Info2025!',      'Aliice',   true)
-ON CONFLICT (email) DO UPDATE
-  SET full_name   = EXCLUDED.full_name,
-      is_active   = EXCLUDED.is_active,
-      password_hash = CASE
-        WHEN admin_users.password_hash = EXCLUDED.password_hash THEN admin_users.password_hash
-        ELSE EXCLUDED.password_hash
-      END;
+  ('sharyyoru@gmail.com',   '!no-password', 'Admin',    true),
+  ('charline@aliice.app',   '!no-password', 'Charline', true),
+  ('info@aliice.app',       '!no-password', 'Aliice',   true)
+ON CONFLICT (email) DO NOTHING;

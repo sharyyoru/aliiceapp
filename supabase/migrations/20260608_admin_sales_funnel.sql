@@ -26,8 +26,7 @@ CREATE TABLE IF NOT EXISTS admin_users (
   last_login_at TIMESTAMPTZ
 );
 
--- Insert default admin user (password: wilsontest)
--- Note: In production, use proper password hashing
+-- Insert default admin user (no password: set one with "Forgot password?" on /admin/login)
 INSERT INTO admin_users (email, password_hash, full_name)
-VALUES ('sharyyoru@gmail.com', 'wilsontest', 'Admin User')
+VALUES ('sharyyoru@gmail.com', '!no-password', 'Admin User')
 ON CONFLICT (email) DO NOTHING;
