@@ -378,7 +378,9 @@ export default function AdminTeamPage() {
                   type="password"
                   value={newUser.password}
                   onChange={(e) => setNewUser({ ...newUser, password: e.target.value })}
-                  placeholder="Minimum 8 characters"
+                  placeholder="Minimum 12 characters"
+                  minLength={12}
+                  autoComplete="new-password"
                   required
                   className="w-full px-3 py-2 border rounded-lg focus:ring-2 focus:ring-sky-500 focus:outline-none"
                 />

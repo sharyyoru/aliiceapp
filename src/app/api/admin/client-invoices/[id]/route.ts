@@ -1,19 +1,7 @@
 import { createClient } from "@supabase/supabase-js";
 import { NextResponse } from "next/server";
-import { cookies } from "next/headers";
 import { getPayrexxGateway } from "@/lib/payrexx";
-
-async function verifyAdmin() {
-  const cookieStore = await cookies();
-  const token = cookieStore.get("admin_session");
-  if (!token) return false;
-  try {
-    const decoded = Buffer.from(token.value, "base64").toString();
-    return decoded.startsWith("admin:");
-  } catch {
-    return false;
-  }
-}
+import { verifyAdmin } from "@/lib/adminSession";
 
 function getSupabaseAdmin() {
   return createClient(
